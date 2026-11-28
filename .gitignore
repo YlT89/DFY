@@ -29,3 +29,9 @@ check_db.py
 !.env.example
 uploads/
 prompts.txt
+prompts.txt.bak
+# 补充：忽略 Mac 的垃圾文件（万一以后用到）
+.DS_Store
+
+# 补充：忽略前端测试的备份文件
+*.bak

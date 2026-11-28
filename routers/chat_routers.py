@@ -7,10 +7,12 @@ from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.messages import HumanMessage, AIMessage
 import json
-import base64
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import traceback
+import os
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROMPT_FILE = os.path.join(BASE_DIR, "prompts.txt")
 
 # 导入项目内的依赖
 from db.session import get_db
@@ -19,8 +21,11 @@ from schemas.chat_schemas import ChatRequest
 from core.config import settings
 from core.Tookls.weather import get_weather
 from core.Tookls.search import tavily_tool
+from core.Tookls.update import update_prompts_file
 
-with open("prompts.txt", "r", encoding="utf-8") as f:
+
+
+with open(PROMPT_FILE, "r", encoding="utf-8") as f:
     PERSONA_PROMPT = f.read()
 
 
@@ -62,6 +67,9 @@ async def chat_with_ai(
     ).all()
     history_records.reverse()
 
+    # --- 无论是纯文本还是带图，先把工具准备好 ---
+    tools = [get_weather, tavily_tool, update_prompts_file]
+
     # 构建基础 messages
     current_time = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
     messages = [{"role": "system", "content": f"{PERSONA_PROMPT}\n\n当前北京时间：{current_time}"}]
@@ -85,6 +93,7 @@ async def chat_with_ai(
             base_url="https://api.deepseek.com",
             streaming=True,
         )
+
 
         # 构造发给大模型的多模态输入
         user_content = [{"type": "text", "text": req.question}]
@@ -136,13 +145,11 @@ async def chat_with_ai(
     else:
         # ---- 纯文本分支 ----
         client = ChatOpenAI(
-            model="deepseek-chat",
+            model="deepseek-flash",
             api_key=settings.api_key,
             base_url="https://api.deepseek.com"
         )
 
-        # 4、绑定工具（纯文本分支：走 Agent）
-        tools = [get_weather, tavily_tool]
 
         system_prompt = PERSONA_PROMPT  # 直接用从 prompts.txt 读进来的
 
