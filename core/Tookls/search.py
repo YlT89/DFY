@@ -1,12 +1,13 @@
 from langchain_core.tools import tool
-from langchain_community.tools.tavily_search import TavilySearchResults
+from langchain_tavily import TavilySearch
+# 又更新了...pip install -U langchain-tavily
 from core.config import settings
 import json
 
 # 1. 实例化 LangChain 官方封装好的 Tavily 工具
 # 它会自动读取环境变量 TAVILY_API_KEY，或者我们手动传进去
 # max_results=3 表示每次只返回前 3 个网页的结果，防止上下文太长
-tavily_search = TavilySearchResults(
+tavily_search = TavilySearch(
     max_results=3,
     tavily_api_key=settings.tavily_api_key
 )

@@ -1,6 +1,6 @@
 import sqlite3
 
-c = sqlite3.connect('dev.db')
+c = sqlite3.connect('../dev.db')
 
 cols = [r[1] for r in c.execute("PRAGMA table_info(chat_message)")]
 print("当前列:", cols)

@@ -3,16 +3,11 @@ from fastapi.responses import StreamingResponse
 from sqlmodel import Session ,select
 import tiktoken
 from langchain_openai import ChatOpenAI
-from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage
 import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
-import traceback
-import os
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PROMPT_FILE = os.path.join(BASE_DIR, "prompts.txt")
+from langchain_core.messages import AIMessage, ToolMessage
+import asyncio
 
 # 导入项目内的依赖
 from db.session import get_db
@@ -21,11 +16,12 @@ from schemas.chat_schemas import ChatRequest
 from core.config import settings
 from core.Tookls.weather import get_weather
 from core.Tookls.search import tavily_tool
-from core.Tookls.update import update_prompts_file
+from core.Tookls.update import prompt_tools
 
 
 
-with open(PROMPT_FILE, "r", encoding="utf-8") as f:
+
+with open(settings.PROMPT_FILE, "r", encoding="utf-8") as f:
     PERSONA_PROMPT = f.read()
 
 
@@ -68,13 +64,19 @@ async def chat_with_ai(
     history_records.reverse()
 
     # --- 无论是纯文本还是带图，先把工具准备好 ---
-    tools = [get_weather, tavily_tool, update_prompts_file]
+    tools = [get_weather, tavily_tool, *prompt_tools]
 
     # 构建基础 messages
     current_time = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
     messages = [{"role": "system", "content": f"{PERSONA_PROMPT}\n\n当前北京时间：{current_time}"}]
-    for msg in history_records:
-        if msg.image_url:
+    # 只保留最近一张历史图片
+    last_image_index = max(
+        (i for i, msg in enumerate(history_records) if msg.image_url),
+        default=-1
+    )
+
+    for i, msg in enumerate(history_records):
+        if msg.image_url and i == last_image_index:
             messages.append({
                 'role': msg.role_type,
                 'content': [
@@ -83,168 +85,249 @@ async def chat_with_ai(
                 ]
             })
         else:
-            messages.append({'role': msg.role_type, 'content': msg.content or ""})
+            content = msg.content or ""
 
-    # 3、带图分支：走多模态
-    if req.image_urls:
-        client = ChatOpenAI(
-            model=settings.vision_model,  # 这里用小写，匹配你的 config.py
-            api_key=settings.api_key,
-            base_url="https://api.deepseek.com",
-            streaming=True,
-        )
+            if msg.image_url:
+                content += "\n[历史图片已省略]"
 
-
-        # 构造发给大模型的多模态输入
-        user_content = [{"type": "text", "text": req.question}]
-
-        # 遍历前端传来的图片列表，全部塞进去
-        for url in req.image_urls:
-            user_content.append({
-                "type": "image_url",
-                "image_url": {"url": url}
+            messages.append({
+                'role': msg.role_type,
+                'content': content
             })
 
-        # 拼接到对话历史中
-        messages.append({"role": "user", "content": user_content})
+    # ==========================================
+    # 统一的入口处理：无论图文，先存库，再拼接
+    # ==========================================
+    save_img_url = req.image_urls[0] if req.image_urls else None
+    db.add(ChatMessage(
+        role_type="user",
+        content=req.question,
+        image_url=save_img_url
+    ))
+    db.commit()
 
-        # 存数据库（数据库字段只支持存一个字符串，这里先存第一张图或者留空）
-        save_img_url = req.image_urls[0] if req.image_urls else None
-        db.add(ChatMessage(
-            role_type="user",
-            content=req.question,
-            image_url=save_img_url
-        ))
-        db.commit()
-
-        messages = truncate_messages(messages, max_tokens=24000)
-
-        async def vision_stream_generator():
-            full_ai_responses = ""
-            try:
-                async for chunk in client.astream(messages):
-                    if chunk.content:
-                        full_ai_responses += chunk.content
-                        payload = json.dumps({"content": chunk.content}, ensure_ascii=False)
-                        yield f"data: {payload}\n\n"
-                yield "data: [DONE]\n\n"
-
-            except Exception as e:
-                err = json.dumps({"error": str(e)}, ensure_ascii=False)
-                yield f"data: [ERROR] {err}\n\n"
-                yield "data: [DONE]\n\n"
-
-            finally:
-                if full_ai_responses:
-                    ai_msg = ChatMessage(role_type="assistant", content=full_ai_responses)
-                    db.add(ai_msg)
-                    db.commit()
-
-        return StreamingResponse(vision_stream_generator(), media_type="text/event-stream")
-
+    # 构造当前问题的 content（区分纯文本和图文）
+    if req.image_urls:
+        user_content = [{"type": "text", "text": req.question}]
+        for url in req.image_urls:
+            user_content.append({"type": "image_url", "image_url": {"url": url}})
     else:
-        # ---- 纯文本分支 ----
-        client = ChatOpenAI(
-            model="deepseek-flash",
-            api_key=settings.api_key,
-            base_url="https://api.deepseek.com"
-        )
+        user_content = req.question
 
+    # 追加到咱们头顶上已经拼好的 messages 列表里
+    messages.append({"role": "user", "content": user_content})
+    messages = truncate_messages(messages, max_tokens=24000)
 
-        system_prompt = PERSONA_PROMPT  # 直接用从 prompts.txt 读进来的
+    # ==========================================
+    # 统一的流式生成器
+    # ==========================================
+    async def unified_stream_generator():
+        full_ai_response = ""
 
-        # 5、定义提示词模板
-        prompt = ChatPromptTemplate.from_messages([
-            ('system',system_prompt),
-            MessagesPlaceholder(variable_name="chat_history"),
-            ("human", "{input}"),
-            MessagesPlaceholder(variable_name="agent_scratchpad")  # 工具调用的草稿纸(提前留个工具的位置）
-        ])
+        heartbeat_interval = 15
 
-        # 6、创建 Agent
-        agent = create_tool_calling_agent(client, tools, prompt)
+        async def stream_with_heartbeat(async_stream):
+            """
+            独立读取模型流，通过 Queue 将数据传递给主生成器。
+            主生成器等待数据期间可以定时发送 SSE 心跳。
+            """
+            queue = asyncio.Queue()
 
-        chat_history = []
-        for msg in history_records:
-            if msg.role_type == "user":
-                chat_history.append(HumanMessage(content=msg.content or ""))
-            else:
-                chat_history.append(AIMessage(content=msg.content or ""))
-        chat_history = truncate_messages(chat_history, max_tokens=30000)
+            async def producer():
+                try:
+                    async for chunk in async_stream:
+                        await queue.put(("chunk", chunk))
 
-        # 10、如果ai判断需要工具
-        agent_executor = AgentExecutor(
-            agent=agent,
-            tools=tools,
-            return_intermediate_steps=True,  # 允许获取工具步骤
-            handle_parsing_errors=True,  # 大模型输出格式不对时，不崩溃，继续处理
-            max_iterations=3,
-        )
+                except Exception as e:
+                    await queue.put(("error", e))
 
-        # 11、现在再去把当前问题存入数据库
-        user_msg = ChatMessage(
-            role_type="user",
-            content=req.question
-        )
-        db.add(user_msg)
-        db.commit()
+                finally:
+                    await queue.put(("finished", None))
 
-        # 12、定义异步生成器（负责流式返回，并在最后把 AI 回答存入数据库）
-        async def stream_generator():
-            full_ai_response = ""  # 用来收集 AI 完整回答的缓冲器
+            producer_task = asyncio.create_task(producer())
 
             try:
-                # 遍历大模型返回的流式数据包(核心：使用 astream 替代 ainvoke）
-                async for event in agent_executor.astream({
-                    'input': req.question,
-                    'chat_history': chat_history,
-                }):
-                    # langchain 的 Agent 流式输出会返回不同的事件类型
-                    if 'actions' in event:
-                        payload = json.dumps({"content": "用工具呢等会..."}, ensure_ascii=False)
-                        yield f'data: {payload}\n\n'
-                    elif 'steps' in event:
-                        # 工具执行结果
-                        for step in event['steps']:
-                            observation = getattr(step, 'observation', '')
-                            payload = json.dumps({"content": f"出结果了：{observation}"}, ensure_ascii=False)
-                            yield f'data: {payload}\n\n'     # 注意别下标去访问
+                while True:
+                    try:
+                        event_type, data = await asyncio.wait_for(
+                            queue.get(),
+                            timeout=heartbeat_interval
+                        )
 
-                    elif 'output' in event:
-                        # 大模型开始润色了
-                        content = event['output']
-                        full_ai_response += content
-                        payload = json.dumps({"content": content}, ensure_ascii=False)
-                        yield f'data: {payload}\n\n'
+                    except asyncio.TimeoutError:
+                        yield None
+                        continue
 
-                yield 'data: [DONE]\n\n'
+                    if event_type == "chunk":
+                        yield data
 
+                    elif event_type == "error":
+                        raise data
 
-            except Exception as e:
-
-                print("\n" + "=" * 50)  # 1
-                print(f"💥 捕获到致命错误: {str(e)}")   # 2
-                traceback.print_exc()   # 在后台生成详细的报错数据
-                print("=" * 50 + "\n")  # 3
-
-                err = json.dumps({"error": str(e)}, ensure_ascii=False)
-                yield f"data: [err] {err}\n\n"
-                yield "data: [DONE]\n\n"
-                # full_ai_response = "抱歉，生成回复时出错了。"
-                full_ai_response = f"系统报错了: {str(e)}"
+                    elif event_type == "finished":
+                        break
 
             finally:
-                # 13、核心：无论流式是否报错，结束时都把 AI 的完整回答存入数据库
-                if full_ai_response:
-                    ai_msg = ChatMessage(
-                        role_type="assistant",
-                        content=full_ai_response
-                    )
-                    db.add(ai_msg)
-                    db.commit()
+                # 正常结束时 producer 已完成；
+                # 如果外部取消生成器，则取消并等待读取任务退出。
+                if not producer_task.done():
+                    producer_task.cancel()
 
-        # 14、返回流式响应
-        return StreamingResponse(
-            stream_generator(),
-            media_type="text/event-stream"
-        )
+                await asyncio.gather(
+                    producer_task,
+                    return_exceptions=True
+                )
+
+        try:
+            print("[TRACE] unified_stream_generator 已启动", flush=True)   #
+            # 【分支1：如果是带图，走纯原生 Vision 流式，不强求工具】
+            if req.image_urls:
+                client = ChatOpenAI(
+                    model=settings.vision_model,
+                    api_key=settings.api_key,
+                    base_url="https://api.deepseek.com",
+                    streaming=True,
+                )
+                async for chunk in stream_with_heartbeat(
+                        client.astream(messages)
+                ):
+                    if chunk is None:
+                        yield ": heartbeat\n\n"
+                        continue
+
+                    if chunk.content:
+                        full_ai_response += chunk.content
+
+                        payload = json.dumps(
+                            {"content": chunk.content},
+                            ensure_ascii=False
+                        )
+
+                        yield f"data: {payload}\n\n"
+
+
+            # 【分支2：如果是纯文本，走我们手写的原生 Agent 多步循环流式】
+            else:
+                client = ChatOpenAI(
+                    model="deepseek-flash",
+                    api_key=settings.api_key,
+                    base_url="https://api.deepseek.com",
+                )
+                # 绑定最新的提示词管理工具
+                llm_with_tools = client.bind_tools(tools)
+
+                # 核心循环：处理工具调用
+                while True:
+                    full_chunk = None  # 用来把流式碎片的工具调用拼起来
+
+                    print(
+                        "[TRACE] 正在请求 DeepSeek，准备接收数据",
+                        flush=True
+                    )
+
+                    async for chunk in stream_with_heartbeat(
+                            llm_with_tools.astream(messages)
+                    ):
+                        # None 代表心跳时间到了，没有模型数据
+                        if chunk is None:
+                            yield ": heartbeat\n\n"
+                            continue
+
+                        # 只要模型输出正文，立即发送
+                        if chunk.content:
+                            full_ai_response += chunk.content
+
+                            payload = json.dumps(
+                                {"content": chunk.content},
+                                ensure_ascii=False
+                            )
+
+                            yield f"data: {payload}\n\n"
+
+                        # 拼接完整模型响应，包括工具调用碎片
+                        if full_chunk is None:
+                            full_chunk = chunk
+                        else:
+                            full_chunk += chunk
+
+                    if not full_chunk:
+                        break
+
+                    # 将本轮 AI 响应加入历史
+                    messages.append(
+                        AIMessage(
+                            content=full_chunk.content,
+                            tool_calls=full_chunk.tool_calls
+                        )
+                    )
+                    # 如果没调用工具，说明这轮对话真结束了
+                    if not full_chunk.tool_calls:
+                        break
+
+                    # 如果调用了工具，依次执行，然后继续外层 while 循环，让它带着结果再流式回答
+                    # 执行工具调用
+                    for tool_call in full_chunk.tool_calls:
+                        tool_name = tool_call["name"]
+
+                        status_text = f"🔍 正在执行: {tool_name}"
+
+                        yield (
+                            f"data: {json.dumps({'content': status_text}, ensure_ascii=False)}\n\n"
+                        )
+
+                        tool_map = {t.name: t for t in tools}
+                        tool_func = tool_map[tool_name]
+
+                        tool_result = await tool_func.ainvoke(
+                            tool_call["args"]
+                        )
+
+                        messages.append(
+                            ToolMessage(
+                                content=json.dumps(
+                                    tool_result,
+                                    ensure_ascii=False
+                                ),
+                                tool_call_id=tool_call.get(
+                                    "id",
+                                    "call_unknown"
+                                )
+                            )
+                        )
+
+            yield "data: [DONE]\n\n"
+
+
+        except Exception as e:
+            print(
+                f"[ERROR] unified_stream_generator: {e}",
+                flush=True
+            )
+
+            err = json.dumps(
+                {"error": str(e)},
+                ensure_ascii=False
+            )
+
+            yield f"data: [ERROR] {err}\n\n"
+            yield "data: [DONE]\n\n"
+
+        finally:
+            # 统一保存 AI 最终回复到数据库
+            if full_ai_response:
+                ai_msg = ChatMessage(
+                    role_type="assistant",
+                    content=full_ai_response
+                )
+                db.add(ai_msg)
+                db.commit()
+
+    return StreamingResponse(
+        unified_stream_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        }
+    )
+

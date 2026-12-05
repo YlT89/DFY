@@ -63,7 +63,7 @@ with st.sidebar:
             base64_str = base64.b64encode(img_bytes).decode("utf-8")
             image_urls.append(f"data:{file.type};base64,{base64_str}")
 
-    # 下面保留你的文件上传框
+    # 下面保留文件上传框
     st.divider()
     st.subheader('📁 上传知识库文档')
 
@@ -194,10 +194,16 @@ if question := st.chat_input('请输入你想问的问题...'):   # :=（海象�
                 if r.status_code != 200:
                     st.error(f"请求失败: {r.status_code} - {r.text}")
                 else:
-                    # 按照 SSE 标准格式解析
+                    # 渲染节流参数
+                    last_render_time = time.perf_counter()
+                    last_render_length = 0
+                    render_interval = 0.05  # 最多每 50ms 刷新一次
+                    render_char_interval = 8  # 累积 8 个字符也可以刷新
+
                     for line in r.iter_lines():
                         if not line:
                             continue
+
                         decoded_line = line.decode('utf-8')
                         if not decoded_line.startswith("data: "):
                             continue
@@ -218,25 +224,36 @@ if question := st.chat_input('请输入你想问的问题...'):   # :=（海象�
                         # 解析 JSON
                         try:
                             data = json.loads(raw)
-                            # 兼容后端的报错格式
+
                             if 'error' in data:
-                                content = f"\n\n[后端开小差了，请查看后台日志]"
+                                content = "\n\n[后端开小差了，请查看后台日志]"
                                 print(f"后台真实报错: {data['error']}")
                             else:
                                 content = data.get("content", "")
+
                         except json.JSONDecodeError:
-                            # 兼容旧格式（万一有漏网的）
                             content = raw.replace("\\n", "\n")
 
                         full_response += content
 
-                        # 打字机效果
-                        response_placeholder.markdown(full_response + " ▌")
-                        time.sleep(0.01)
+                        # 节流刷新：达到时间间隔或字符数量才更新页面
+                        now = time.perf_counter()
 
-                    # 最终渲染
+                        if (
+                                now - last_render_time >= render_interval
+                                or len(full_response) - last_render_length >= render_char_interval
+                        ):
+                            response_placeholder.markdown(full_response + " ▌")
+                            last_render_time = now
+                            last_render_length = len(full_response)
+
+                    # 最终渲染，确保最后几个字符不会丢失
                     response_placeholder.markdown(full_response)
-                    st.session_state['chat_history'].append({"role": "assistant", "content": full_response})
+
+                    st.session_state['chat_history'].append({
+                        "role": "assistant",
+                        "content": full_response
+                    })
 
         except Exception as e:
             st.error(f"连接后端失败: {e}")

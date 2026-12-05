@@ -1,14 +1,13 @@
 import os
 from langchain.tools import tool
 
-# 获取绝对路径
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PROMPT_FILE = os.path.join(BASE_DIR, "prompts.txt")
+from core.config import settings
+PROMPT_FILE = settings.PROMPT_FILE
 
 @tool
 def read_prompts_file() -> str:
     """读取当前的 prompts.txt 文件内容。在修改之前，务必先调用此工具查看原内容。"""
-    if not os.path.exists(PROMPT_FILE):
+    if not PROMPT_FILE.exists():
         return "文件不存在"
     with open(PROMPT_FILE, "r", encoding="utf-8") as f:
         return f.read()
@@ -32,7 +31,7 @@ def replace_in_prompts_file(target_text: str, new_text: str) -> str:
     updated_content = content.replace(target_text, new_text)
 
     # 备份
-    with open(PROMPT_FILE + ".bak", "w", encoding="utf-8") as f:
+    with open(str(PROMPT_FILE) + ".bak", "w", encoding="utf-8") as f:
         f.write(content)
 
     # 写回

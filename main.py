@@ -66,3 +66,5 @@ register_middlewares(app)
 
 # 重启 frontend 容器
 # docker compose restart frontend
+# 把容器里的最新 prompts.txt 拷回本地
+# docker cp dfy:/app/prompts.txt ./prompts.txt.bak
