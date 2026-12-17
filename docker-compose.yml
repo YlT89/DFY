@@ -27,12 +27,12 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)" ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -41,22 +41,16 @@ services:
     networks:
       - fish-net
 
-  # 3. 前端 Streamlit
+  # 3. 前端 React (Nginx)
   frontend:
     build:
-      context: .
+      context: ./frontend/web
       dockerfile: Dockerfile
     container_name: fish-frontend
-    volumes:
-      - ./:/app
-    command: streamlit run ui.py --server.port 8501 --server.address 0.0.0.0 --server.fileWatcherType none --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false
     ports:
-      - "${FRONTEND_PORT:-18501}:8501"
-    environment:
-      - API_BASE_URL=http://backend:8000
-      - STREAMLIT_SERVER_RUN_ON_SAVE=false
-    env_file:
-      - .env
+      - "127.0.0.1:${FRONTEND_PORT:-18501}:80"
+      # 如果还想兼容旧 8501 访问，可以再加一行：
+      # - "8501:80"
     depends_on:
       - backend
     restart: always
@@ -89,6 +83,39 @@ services:
     restart: always
     networks:
       - fish-net
+
+  # 5. Celery Beat 定时调度
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fish-beat
+    command: >
+      python -m celery
+      -A core.RAG.celery_app.celery_app
+      beat
+      --loglevel=info
+      --schedule=/tmp/celerybeat-schedule
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_URL=redis://redis:6379
+      - DB_URL=sqlite:////app/dev.db
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    volumes:
+      - ./:/app
+      - ./uploads:/app/uploads
+    restart: always
+    networks:
+      - fish-net
+
 networks:
   fish-net:
     driver: bridge

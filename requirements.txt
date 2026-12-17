@@ -24,3 +24,4 @@ numpy<2.0
 streamlit
 tavily-python
 langchain-tavily
+langchain-ollama

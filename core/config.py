@@ -13,10 +13,12 @@ class GlobalSettings(BaseSettings):
     secret_key: str     # 把这个写进环境变量，从环境变量中读
     token_expire_min: int = 30
     api_key: str = Field(..., min_length=3)     # deepseek
-    dashscope_api_key: str = Field(..., min_length=3)   # embedding
+
     gaode_api_key: str = Field(..., min_length=3)   # 高德
     vision_model: str = "deepseek-v4-flash-vision-exp"  # 视觉模型
     tavily_api_key: str = Field(..., min_length=3)      # tavily
+
+    bridge_token: str = Field(..., min_length=64)   # 知衡
 
     # 非配置项：不参与环境变量解析
     BASE_DIR: ClassVar[Path] = BASE_DIR

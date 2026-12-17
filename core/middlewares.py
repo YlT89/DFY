@@ -17,6 +17,10 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
 class LogMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        # 健康检查不打日志，避免每 30 秒刷屏
+        if request.url.path == "/health":
+            return await call_next(request)
+
         start_time = time.perf_counter()
         client_ip = request.client.host
         method = request.method

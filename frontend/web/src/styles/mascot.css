@@ -1,0 +1,33 @@
+.mascot-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.mascot-thinking-img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  animation: mascot-thinking 0.85s ease-in-out infinite;
+  filter: drop-shadow(0 0 10px rgba(255, 120, 180, 0.45));
+  transform-origin: 50% 85%;
+}
+
+.mascot-thinking-text {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+@keyframes mascot-thinking {
+  0%,
+  100% {
+    transform: translateY(0) scale(1) rotate(-4deg);
+  }
+  25% {
+    transform: translateY(-7px) scale(1.04) rotate(-8deg);
+  }
+  75% {
+    transform: translateY(-3px) scale(0.98) rotate(6deg);
+  }
+}

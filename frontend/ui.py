@@ -6,6 +6,12 @@ import os
 import base64
 
 
+
+# 装修页面（可以理解为给屋里添置家具），必须放最前面
+st.set_page_config(page_title="AI 知识库助手", page_icon="🤖")
+st.title("🤖 我的专属 AI 知识库")
+
+
 if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
 
@@ -37,17 +43,17 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         if message.get("image_url"):
             st.image(message["image_url"])
+
+        for img in message.get("image_urls", []):
+            st.image(img, width=200)
+
         st.markdown(message["content"])
 
-# 装修页面（可以理解为给屋里添置家具），必须放最前面
-st.set_page_config(page_title="AI 知识库助手", page_icon="🤖")
-st.title("🤖 我的专属 AI 知识库")
+
 
 # 侧边栏配置
 with st.sidebar:
-    mode = st.radio("选择对话模式", ["普通对话（支持识图）", "知识库问答（RAG）"])
     st.header("⚙️ 个人 AI 终端")
-    kb_id = st.number_input("当前知识库 ID", min_value=1, value=1)
     st.info("💡 私人专属助手，无需 Token。")
     st.header("📷 识图模式")
     uploaded_files = st.file_uploader(
@@ -63,98 +69,106 @@ with st.sidebar:
             base64_str = base64.b64encode(img_bytes).decode("utf-8")
             image_urls.append(f"data:{file.type};base64,{base64_str}")
 
-    # 下面保留文件上传框
+    # ==========================================
+    # 待确认知识操作区域
+    # ==========================================
+
     st.divider()
-    st.subheader('📁 上传知识库文档')
+    st.subheader("待确认的知识库操作")
 
-    # 1、文件上传组件
-    uploaded_file = st.file_uploader('选择 txt / pdf 文件', type=['txt', 'pdf'])
+    try:
+        pending_resp = requests.get(
+            f"{API_BASE_URL}/api/knowledge/operations/pending",
+            params={"limit": 20},
+            timeout=10,
+        )
 
-    # 2、上传按钮
-    if st.button('开始上传并解析', width="stretch"):
-        if not uploaded_file:
-            st.warning('选个文件呗伙计...')
-        else:
-            # 准备发给后端的 multipart
-            files = {'file': (uploaded_file.name, uploaded_file.getvalue(), 'application/octet-stream')}
+        if pending_resp.status_code == 200:
+            pending_data = pending_resp.json()
+            operations = pending_data.get("operations", [])
 
-            # 3、发给 FastAPI
-            with st.spinner('文件上传中...'):
-                try:
-                    res = requests.post(
-                        url = f"{API_BASE_URL}/api/kb/{kb_id}/upload",
-                        files=files,
-                        timeout=10
-                    )
-                    if res.status_code != 200:
-                        st.error(f"上传失败，状态码: {res.status_code}")
-                        st.write(f"后端返回类型: {type(res)}")  # 看看它到底是个啥
-                        st.stop()
-                    task_data = res.json()
-                    task_id = task_data.get('task_id')
-                    if not task_id:
-                        st.error(f"后端没返回 task_id: {task_data}")
-                        st.stop()
-                    st.success('上传成功了~ 稍等后台正在处理...')
+            if isinstance(operations, str):
+                operations = json.loads(operations)
 
-                    # 4、轮询查询进度（放进一个状态圈里）
-                    with st.status('AI 正在拼命切分和向量化...', expanded=True) as status:
-                        while True:
-                            try:
-                                # 调用时后端状态查询窗口（确保路径一致）
-                                status_res = requests.get(
-                                    url = f"{API_BASE_URL}/api/kb/{kb_id}/task/{task_id}/status",
-                                    timeout=5
+            if isinstance(operations, dict):
+                operations = operations.get("operations", [])
+
+            if operations:
+                for operation in operations:
+                    operation_id = operation.get("operation_id")
+                    action = operation.get("action", "未知操作")
+                    payload = operation.get("payload", {})
+
+                    action_names = {
+                        "add": "新增知识",
+                        "update": "修改知识",
+                        "delete": "删除知识",
+                    }
+
+                    with st.expander(
+                            f"{action_names.get(action, action)}："
+                            f"{payload.get('title', operation.get('knowledge_id', '未命名'))}"
+                    ):
+                        st.write("操作类型：", action_names.get(action, action))
+                        st.write("知识标题：", payload.get("title", "无"))
+                        st.write("知识内容：", payload.get("content", "无"))
+                        st.write("创建时间：", operation.get("created_at", "未知"))
+
+                        col_confirm, col_reject = st.columns(2)
+
+                        with col_confirm:
+                            if st.button(
+                                    "确认执行",
+                                    key=f"confirm_{operation_id}",
+                                    disabled=not operation_id,
+                            ):
+                                confirm_resp = requests.post(
+                                    f"{API_BASE_URL}/api/knowledge/operations/{operation_id}/confirm",
+                                    timeout=120,
                                 )
-                                if status_res.status_code != 200:
-                                    status.update(label='查询状态失败', state='error')
-                                    st.error(f"查询失败: {status_res.text}")
-                                    break
-                                state = status_res.json().get('status')
-
-                                if state == 'SUCCESS':
-                                    st.write('弄完了，来聊天吧~')
-                                    status.update(label='解析完成', state='complete', expanded=False)
-                                    break
-                                elif state == 'FAILURE':
-                                    st.write('吆喝失败了，去看看后端日志')
-                                    status.update(label='解析失败', state='error')
-                                    break
+                                if confirm_resp.status_code == 200:
+                                    st.success("知识库操作执行成功！")
+                                    st.rerun()
                                 else:
-                                    # 状态是 'STARTED' 或者 'PENDING' 等，继续等
-                                    status.update(label=f'AI 正在处理中... (当前状态: {state})', state='running')
-                                    time.sleep(3)   # 间隔三秒查询一次
-                            except requests.exceptions.RequestException as req_err:
-                                    status.update(label='网络请求异常', state='error')
-                                    st.error(f'查询进度网络断开: {req_err}')
-                                    break
+                                    st.error(f"执行失败: {confirm_resp.status_code} {confirm_resp.text}")
 
-                except Exception as e:
-                    st.error(f'上传请求报错: {e}')
-
-
-# 初始化聊天记录
-if 'chat_history' not in st.session_state:
-    st.session_state['chat_history'] = []   # 次元口袋，页面不关消息不丢
-
-# 渲染历史信息（翻旧账，把以前的回忆拿出来）
-for msg in st.session_state['chat_history']:
-    with st.chat_message(msg['role']):
-        st.markdown(msg['content'])
-        # 如果历史记录里有图片，也可以在这里渲染
-        if msg.get('image_base64'):
-            img = msg['image_base64']
-            if img.startswith('data:'):
-                st.image(img, width=200)
+                        with col_reject:
+                            if st.button(
+                                    "拒绝",
+                                    key=f"reject_{operation_id}",
+                                    disabled=not operation_id,
+                            ):
+                                reject_resp = requests.post(
+                                    f"{API_BASE_URL}/api/knowledge/operations/{operation_id}/reject",
+                                    timeout=30,
+                                )
+                                if reject_resp.status_code == 200:
+                                    st.warning("已拒绝该操作，不写入知识库。")
+                                    st.rerun()
+                                else:
+                                    st.error(f"拒绝失败: {reject_resp.status_code} {reject_resp.text}")
             else:
-                st.image(base64.b64decode(img), width=200)
+                st.caption("目前没有待确认的知识库操作。")
+
+        else:
+            st.error(f"读取待确认操作失败：{pending_resp.status_code}")
+
+    except Exception as e:
+        st.error(f"获取待确认操作时发生错误：{e}")
+
+    st.divider()
+
 
 
 # 聊天输入框
 if question := st.chat_input('请输入你想问的问题...'):   # :=（海象运算符）如果回车消息就存起来，然后执行下面的代码
 
     # 1、展示用户问题
-    st.session_state['chat_history'].append({"role": "user", "content": question,"image_urls": image_urls})
+    st.session_state.messages.append({
+        "role": "user",
+        "content": question,
+        "image_urls": image_urls
+    })
     with st.chat_message("user"):
         st.markdown(question)
         # 循环展示所有上传的图片
@@ -170,19 +184,11 @@ if question := st.chat_input('请输入你想问的问题...'):   # :=（海象�
         response_placeholder = st.empty()
         full_response = ""
 
-
-        # 动态路由
-        if mode == "普通对话（支持识图）":
-            url = f"{API_BASE_URL}/api/chat/ask"  # 对应 chat_routers.py
-            data = {
-                "question": question,
-                "image_urls": image_urls  # 直接把列表传给后端
-            }
-        else:
-            url = f"{API_BASE_URL}/api/kb/{kb_id}/chat"  # 对应 kb_router.py
-            data = {
-                "question": question
-            }
+        url = f"{API_BASE_URL}/api/chat/ask"
+        data = {
+            "question": question,
+            "image_urls": image_urls
+        }
 
 
         try:
@@ -250,7 +256,7 @@ if question := st.chat_input('请输入你想问的问题...'):   # :=（海象�
                     # 最终渲染，确保最后几个字符不会丢失
                     response_placeholder.markdown(full_response)
 
-                    st.session_state['chat_history'].append({
+                    st.session_state.messages.append({
                         "role": "assistant",
                         "content": full_response
                     })

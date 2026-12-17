@@ -5,7 +5,7 @@ from core.config import settings
 
 @tool
 def get_weather(loc: str) -> str:
-    """查询指定城市的即时天气。参数 loc: 城市名称，如 Beijing, Shanghai."""
+    """查询指定城市的天气预报。loc 传中文城市名，如：北京、上海、郑州。"""
 
     # 1. 简单映射：把常见城市名转为高德需要的 adcode
     city_adcode_map = {
@@ -13,6 +13,7 @@ def get_weather(loc: str) -> str:
         "shanghai": "310000",
         "guangzhou": "440100",
         "shenzhen": "440300",
+        "郑州": "410100",
     }
 
     # 如果用户传的是拼音，转成小写去查映射；如果没查到，可以给个默认值或直接返回错误
@@ -36,21 +37,19 @@ def get_weather(loc: str) -> str:
 
         # 高德返回的 JSON 如果 status 为 "0" 表示失败
         if data.get("status") == "1":
-            forecasts = data.get("forecast")
+            forecasts = data.get("forecasts")  # ← 补 s
             if forecasts:
-                # 解析 forecasts 数据（forecasts[0] 是当前城市，casts 是预报列表）
-                casts = forecasts[0].get("casts",[])
+                casts = forecasts[0].get("casts", [])
                 result_list = []
                 for cast in casts:
-                    # 提取每天的核心信息
                     date = cast.get("date")
                     day_weather = cast.get("dayweather")
-                    day_temp = cast.get('daytemp_float')
-                    night_temp = cast.get('nighttemp_float')
+                    day_temp = cast.get("daytemp")  # ← 去掉 _float
+                    night_temp = cast.get("nighttemp")  # ← 去掉 _float
                     result_list.append(f'{date}: {day_weather}, {day_temp}℃ ~ {night_temp}℃')
-                return json.dumps({'wether_forecast': result_list}, ensure_ascii=False)
+                return json.dumps({"weather_forecast": result_list}, ensure_ascii=False)
             else:
-                return json.dumps({'error': '未获取到预报数据'}, ensure_ascii=False)
+                return json.dumps({"error": "未获取到预报数据"}, ensure_ascii=False)
         else:
             error_msg = data.get('info')
             return json.dumps({'error': f"高德API返回错误: {error_msg}"}, ensure_ascii=False)

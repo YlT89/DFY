@@ -1,45 +1,120 @@
+﻿
 import os
+import tempfile
+from pathlib import Path
+
 from langchain.tools import tool
-
 from core.config import settings
-PROMPT_FILE = settings.PROMPT_FILE
+
+PROMPTS_DIR = (settings.BASE_DIR / "prompts").resolve()
+
+
+def _resolve_prompt_path(relative_path: str) -> Path:
+    """只允许访问 prompts 目录内的正式 Markdown 文件。"""
+    if not relative_path or Path(relative_path).is_absolute():
+        raise ValueError("必须提供 prompts 目录内的相对路径")
+
+    relative = Path(relative_path)
+
+    if ".." in relative.parts or relative.suffix.lower() != ".md":
+        raise ValueError("只允许访问 Markdown 文件，禁止路径跳转")
+
+    if any(".before_" in part for part in relative.parts):
+        raise ValueError("禁止修改迁移备份文件")
+
+    target = (PROMPTS_DIR / relative).resolve()
+
+    try:
+        target.relative_to(PROMPTS_DIR)
+    except ValueError:
+        raise ValueError("访问路径超出 prompts 目录")
+
+    if not target.is_file():
+        raise FileNotFoundError(f"文件不存在：{relative_path}")
+
+    return target
+
 
 @tool
-def read_prompts_file() -> str:
-    """读取当前的 prompts.txt 文件内容。在修改之前，务必先调用此工具查看原内容。"""
-    if not PROMPT_FILE.exists():
-        return "文件不存在"
-    with open(PROMPT_FILE, "r", encoding="utf-8") as f:
-        return f.read()
+def read_prompt_file(relative_path: str) -> str:
+    """读取 prompts 目录内指定的正式 Markdown 文件。"""
+    try:
+        target = _resolve_prompt_path(relative_path)
+        return target.read_text(encoding="utf-8")
+    except Exception as exc:
+        return f"读取失败：{exc}"
+
 
 @tool
-def replace_in_prompts_file(target_text: str, new_text: str) -> str:
-    """局部替换工具。
-    支持将 prompts.txt 中的特定内容（target_text）替换为新内容（new_text）。
-    请确保 target_text 是原文件中完全匹配的一段文字，否则会替换失败。
+def replace_in_prompt_file(
+    relative_path: str,
+    target_text: str,
+    new_text: str,
+) -> str:
     """
-    if not target_text or not new_text:
-        return "失败：原内容和替换内容都不能为空"
+    安全修改指定提示词文件。
+    仅当原文恰好出现一次时修改。
+    不创建备份，使用临时文件和原子替换保证写入完整性。
+    """
+    if not relative_path or not target_text or not new_text:
+        return "失败：文件路径、原文和新内容均不能为空"
 
-    with open(PROMPT_FILE, "r", encoding="utf-8") as f:
-        content = f.read()
+    temp_path = None
 
-    if target_text not in content:
-        return f"替换失败：在文件中没有找到完全匹配的文本 ‘{target_text}'。请先调用 read_prompts_file 确认原文字"
+    try:
+        target = _resolve_prompt_path(relative_path)
+        original = target.read_text(encoding="utf-8")
 
-    # 执行局部替换
-    updated_content = content.replace(target_text, new_text)
+        count = original.count(target_text)
 
-    # 备份
-    with open(str(PROMPT_FILE) + ".bak", "w", encoding="utf-8") as f:
-        f.write(content)
+        if count == 0:
+            return "修改失败：没有找到目标原文，请先读取文件确认内容"
 
-    # 写回
-    with open(PROMPT_FILE, "w", encoding="utf-8") as f:
-        f.write(updated_content)
+        if count != 1:
+            return f"修改失败：目标原文出现 {count} 次，必须先缩小匹配范围"
 
-    return "✅ 局部替换成功！"
+        updated = original.replace(target_text, new_text, 1)
+
+        if updated == original:
+            return "无需修改：新旧内容相同"
+
+        # 在原文件所在目录创建临时文件，确保原子替换
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=target.parent,
+            suffix=".tmp",
+            delete=False,
+        ) as temp_file:
+            temp_file.write(updated)
+            temp_path = Path(temp_file.name)
+
+        # 原子替换正式文件，不生成任何备份
+        os.replace(temp_path, target)
+        temp_path = None
+
+        # 写入后校验
+        verified = target.read_text(encoding="utf-8")
+
+        if verified != updated:
+            raise RuntimeError("写入后校验失败")
+
+        return (
+            "修改成功\n"
+            f"文件：{relative_path}\n"
+            "唯一匹配检查通过\n"
+            "原子替换成功\n"
+            "写入后校验通过\n"
+            "未创建备份文件"
+        )
+
+    except Exception as exc:
+        return f"修改失败：{exc}"
+
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
 
 
-# 打包工具列表，供大模型调用
-prompt_tools = [read_prompts_file, replace_in_prompts_file]
+prompt_tools = [read_prompt_file]

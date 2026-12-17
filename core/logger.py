@@ -11,6 +11,12 @@ if not os.path.exists(LOG_DIR):
 LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(module)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
+# 新增过滤器
+class HealthCheckFilter(logging.Filter):
+    def filter(self, record):
+        message = record.getMessage()
+        return "/health" not in message
+
 def setup_logger():
 
     logger = logging.getLogger("fastapi_app")
@@ -48,6 +54,10 @@ def setup_uvicorn_logger():
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers = logger.handlers
         uvicorn_logger.setLevel(logging.INFO)
+
+    # 只过滤健康检查访问日志
+    logging.getLogger("uvicorn.access").addFilter(HealthCheckFilter())
+    logging.getLogger("uvicorn.access").propagate = False
 
 
 setup_uvicorn_logger()

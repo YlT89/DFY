@@ -30,6 +30,11 @@ app = FastAPIOffline(
 
 # 文件传输国内那个CDN节点老有，BUG所以换成自己本地的
 
+# main.py，放在路由注册之后
+@app.get("/health")
+def health():
+    return {"status": "ok"}   # 不查库、不查 Redis，纯探活
+
 @app.get('/')
 def index():
     return {"Hello": "World"}
