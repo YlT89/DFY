@@ -394,6 +394,8 @@ DFY — Your Personal AI Collaboration Terminal.
 
 Think with AI. Work with DFY. Stay in control.
 
+```
+
 ## 📄 License
 
 [MIT](./LICENSE)
